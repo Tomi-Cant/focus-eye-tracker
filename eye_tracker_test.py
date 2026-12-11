@@ -65,8 +65,8 @@ last_head_down = False
 last_desk_focus = False
 DOWN_SIGN = 1             # flip to -1 if "head down" shows a negative pitch
 HEAD_DOWN_DEG = 20        # pitch beyond this counts as looking down
-DESK_YAW_TARGET = 35      # degrees left or right
-DESK_YAW_TOL = 12         # so roughly 23-47 degrees counts
+DESK_YAW_TARGET = 20      # degrees left or right
+DESK_YAW_TOL = 6         # so roughly 23-47 degrees counts
 PHONE_SEC = 6             # seconds of sustained looking down before flagging phone
 OFFSCREEN_GRACE = 6.0
 # ---------------------------------------------------------------------
@@ -178,9 +178,8 @@ while True:
             down_since = now
     else:
         down_since = None
-        phone_by_pose = down_since is not None and (
-            now - down_since) > PHONE_SEC
-    phone = phone_by_pose or phone_detected
+    phone_by_pose = down_since is not None and (now - down_since) > PHONE_SEC
+    phone = (phone_by_pose or phone_detected) and not desk_focus 
 
     print(f"focused={focused} desk_focus={desk_focus} phone={phone} "
           f"looking_away={looking_away} yaw={yaw:6.1f} pitch={pitch:6.1f}")
