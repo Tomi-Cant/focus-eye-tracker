@@ -1,12 +1,16 @@
 import os
 import time
 import math
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlparse
 import cv2
 import numpy as np
 import mediapipe as mp
 from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision
-
+# next is like a pomodoro timer or sum like that, but it doesn't work well with the eye tracker because
+# it needs to run in the same thread as the camera capture. So we just use a simple time-based approach instead.
 MODEL_PATH = os.path.join(os.path.dirname(
     os.path.abspath(__file__)), "face_landmarker.task")
 
@@ -45,16 +49,50 @@ neck_baseline = None
 neck_ratio = None
 neck_down = False
 last_neck_time = 0.0
-PHONE_CONF = 0.6            # "high confidence" cutoff
+PHONE_CONF = 0.45            # "high confidence" cutoff
 PHONE_DETECT_EVERY = 3      # run the detector every Nth frame to save CPU
 # keep the flag on briefly so detection flicker doesn't toggle it
 PHONE_HOLD_SEC = 2.0
+TOKEN = "secret"  # change this to a random string if you want to secure the phone hook
+PHONE_APP_HOLD_SEC = 60
+phone_app_until = 0.0
+phone_app_name = None
+
+
+class PhoneHook(BaseHTTPRequestHandler):
+    def do_GET(self):
+        global phone_app_until, phone_app_name
+        url = urlparse(self.path)
+        query = parse_qs(url.query)
+        if query.get("token", [""])[0] != TOKEN:
+            self.send_response(403)
+            self.end_headers()
+            return
+        if url.path == "/open":
+            phone_app_name = query.get("app", ["?"])[0]
+            phone_app_until = time.time() + PHONE_APP_HOLD_SEC
+        elif url.path == "/close":
+            phone_app_until = 0.0
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+threading.Thread(
+    target=lambda: HTTPServer(
+        ("0.0.0.0", 3000), PhoneHook).serve_forever(),
+    daemon=True,
+).start()
 
 frame_i = 0
 phone_seen_until = 0.0
 detector = vision.ObjectDetector.create_from_options(det_options)
 landmarker = vision.FaceLandmarker.create_from_options(options)
 cap = cv2.VideoCapture(0)
+cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
 
 # ---- settings -------------------------------------------------------
 desk_work = True          # set from your app; press 'd' in the preview to toggle
@@ -69,6 +107,7 @@ DESK_YAW_TARGET = 20      # degrees left or right
 DESK_YAW_TOL = 6         # so roughly 23-47 degrees counts
 PHONE_SEC = 6             # seconds of sustained looking down before flagging phone
 OFFSCREEN_GRACE = 6.0
+POSE_TURN_MIN, POSE_TURN_MAX = 0.25, 0.7
 # ---------------------------------------------------------------------
 
 # (iris center, outer corner, inner corner, upper lid, lower lid)
@@ -97,8 +136,93 @@ def head_pose(M):
 last_on_screen = time.time()
 down_since = None
 
+
+def ip(lm, i, w, h):
+    return (int(lm[i].x * w), int(lm[i].y * h))
+
+
+def draw_face(img, lm, M, w, h, dense=True):
+    # all 478 points as faint dots
+    if dense:
+        for i in range(len(lm)):
+            cv2.circle(img, ip(lm, i, w, h), 1, (110, 110, 110), -1)
+
+    # optional face outline, skipped silently if this MediaPipe version names it differently
+    try:
+        conns = vision.FaceLandmarksConnections.FACE_LANDMARKS_FACE_OVAL
+        for c in conns:
+            cv2.line(img, ip(lm, c.start, w, h), ip(
+                lm, c.end, w, h), (160, 160, 160), 1)
+    except Exception:
+        pass
+
+    # eye geometry used for the gaze ratios
+    for idx in (L, R):
+        iris, a, b, up, lo = (ip(lm, i, w, h) for i in idx)
+        # eye width (corner to corner)
+        cv2.line(img, a, b, (255, 200, 0), 1)
+        cv2.line(img, up, lo, (0, 200, 255), 1)     # openness (lid to lid)
+        for pt in (a, b, up, lo):
+            cv2.circle(img, pt, 3, (0, 0, 255), -1)
+        cv2.circle(img, iris, 3, (0, 255, 0), -1)
+    for i in range(468, 478):                        # iris rings
+        cv2.circle(img, ip(lm, i, w, h), 1, (0, 255, 0), -1)
+
+    # head pose reference points: nose, cheeks, forehead, chin
+    nose, lc, rc = ip(lm, 1, w, h), ip(lm, 234, w, h), ip(lm, 454, w, h)
+    top, chin = ip(lm, 10, w, h), ip(lm, 152, w, h)
+    cv2.line(img, lc, rc, (255, 255, 0), 1)
+    cv2.line(img, top, chin, (255, 255, 0), 1)
+    for pt in (nose, lc, rc, top, chin):
+        cv2.circle(img, pt, 4, (255, 0, 255), -1)
+
+    # head orientation axes from the transformation matrix (red=x, green=y, blue=z)
+    if M is not None:
+        R3 = np.array(M)[:3, :3]
+        R3 = R3 / np.linalg.norm(R3[:, 0])
+        for col, color in ((0, (0, 0, 255)), (1, (0, 255, 0)), (2, (255, 0, 0))):
+            # flip these signs if the axes look mirrored
+            dx, dy = R3[0, col], -R3[1, col]
+            cv2.line(
+                img, nose, (int(nose[0] + dx * 80), int(nose[1] + dy * 80)), color, 2)
+
+
+def draw_pose(img, pl, w, h):
+    nose, ls, rs = pl[0], pl[11], pl[12]
+    n = (int(nose.x * w), int(nose.y * h))
+    l = (int(ls.x * w), int(ls.y * h))
+    r = (int(rs.x * w), int(rs.y * h))
+    mid = ((l[0] + r[0]) // 2, (l[1] + r[1]) // 2)
+    cv2.line(img, l, r, (0, 165, 255), 2)            # shoulder line
+    # the "neck" the ratio measures
+    cv2.line(img, mid, n, (0, 165, 255), 2)
+    for pt in (n, l, r, mid):
+        cv2.circle(img, pt, 5, (0, 165, 255), -1)
+
+
+def draw_hud(img, lines):
+    for k, (text, color) in enumerate(lines):
+        cv2.putText(img, text, (10, 22 + 22 * k),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 1, cv2.LINE_AA)
+
+
+cv2.namedWindow("preview")
+cv2.createTrackbar("brightness", "preview", 100, 200,
+                   lambda v: None)  # 100 = unchanged
+cv2.createTrackbar("contrast",   "preview", 100, 300,
+                   lambda v: None)  # 100 = unchanged
+cv2.createTrackbar("hue",        "preview", 0,   179,
+                   lambda v: None)  # 0 = unchanged
+show_mesh = True
+last_pose_lm = None
+phone_boxes = []
+last_yaw, last_pitch = 0.0, 0.0
+turn_ratio = None
 while True:
     ok, frame = cap.read()
+    alpha = cv2.getTrackbarPos("contrast", "preview") / 100
+    beta = cv2.getTrackbarPos("brightness", "preview") - 100
+    frame = cv2.convertScaleAbs(frame, alpha=alpha, beta=beta)
     if not ok:
         break
     h, w = frame.shape[:2]
@@ -112,22 +236,31 @@ while True:
         # +1: its own timestamp stream
         pr = pose.detect_for_video(mp_image, int(now * 1000) + 1)
         neck_ratio = None
+        turn_ratio = None
+        last_pose_lm = None
         if pr.pose_landmarks:
             pl = pr.pose_landmarks[0]
             nose, ls, rs = pl[0], pl[11], pl[12]
             if min(ls.visibility, rs.visibility) > 0.5:
+                last_pose_lm = pl
                 shoulder_w = math.hypot((ls.x - rs.x) * w, (ls.y - rs.y) * h)
-                mid_y = (ls.y + rs.y) / 2 * h
-                # normalized, so distance from camera cancels out
-                neck_ratio = (mid_y - nose.y * h) / shoulder_w
+                if shoulder_w > 0:
+                    mid_x = (ls.x + rs.x) / 2 * w
+                    turn_ratio = (nose.x * w - mid_x) / shoulder_w
+                    mid_y = (ls.y + rs.y) / 2 * h
+                    # normalized, so distance from camera cancels out
+                    neck_ratio = (mid_y - nose.y * h) / shoulder_w
                 last_neck_time = now
     if frame_i % PHONE_DETECT_EVERY == 0:
         det = detector.detect_for_video(mp_image, int(now * 1000))
+        phone_boxes = []
         for d in det.detections:
             c = d.categories[0]
+            bb = d.bounding_box
+            phone_boxes.append(
+                (bb.origin_x, bb.origin_y, bb.width, bb.height, c.score))
             if c.category_name == "cell phone" and c.score >= PHONE_CONF:
                 phone_seen_until = now + PHONE_HOLD_SEC
-                break
     phone_detected = now < phone_seen_until
     on_screen = desk_focus = False
     head_down = False
@@ -136,6 +269,7 @@ while True:
     if res.face_landmarks and res.facial_transformation_matrixes:
         lm = res.face_landmarks[0]
         yaw, pitch = head_pose(res.facial_transformation_matrixes[0])
+        last_yaw, last_pitch = yaw, pitch
         pitch_down = pitch * DOWN_SIGN
 
         ear = (eye_open_ratio(lm, L, w, h) + eye_open_ratio(lm, R, w, h)) / 2
@@ -150,19 +284,29 @@ while True:
             and head_down
             and abs(abs(yaw) - DESK_YAW_TARGET) < DESK_YAW_TOL
         )
+    if not res.face_landmarks and abs(last_yaw) > 10:
+        print(
+            f"face lost at yaw ~{last_yaw:.0f}, pitch ~{last_pitch:.0f}")
     if res.face_landmarks and res.facial_transformation_matrixes:
         last_face_time = now
         last_head_down, last_desk_focus = head_down, desk_focus
-    elif last_head_down and (now - last_face_time) < LOST_HOLD_SEC:
-        # face lost while the head was last seen tilting down: assume still down
+    elif (now - last_face_time) < LOST_HOLD_SEC and (
+            last_head_down or abs(last_yaw) > 15):
         head_down, desk_focus = True, last_desk_focus
     if neck_ratio is not None:
         if on_screen:   # learn your "normal" posture only while you're facing the screen
-            neck_baseline = neck_ratio if neck_baseline is None else 0.98 * neck_baseline + 0.02 * neck_ratio
+            neck_baseline = neck_ratio if neck_baseline is None else 0.98 * \
+                neck_baseline + 0.02 * neck_ratio
         if neck_baseline:
             neck_down = neck_ratio < NECK_DROP * neck_baseline
     if now - last_neck_time > 2.0:
         neck_down = False   # pose lost, don't hold a stale value
+    if not res.face_landmarks and turn_ratio is not None:
+        desk_focus = (
+            desk_work
+            and neck_down
+            and POSE_TURN_MIN < abs(turn_ratio) < POSE_TURN_MAX
+        )
 
     head_down = head_down or neck_down
     focused = on_screen or desk_focus
@@ -179,17 +323,56 @@ while True:
     else:
         down_since = None
     phone_by_pose = down_since is not None and (now - down_since) > PHONE_SEC
-    phone = (phone_by_pose or phone_detected) and not desk_focus 
+    phone_app_open = now < phone_app_until
+    phone = phone_by_pose or phone_detected or phone_app_open
 
     print(f"focused={focused} desk_focus={desk_focus} phone={phone} "
-          f"looking_away={looking_away} yaw={yaw:6.1f} pitch={pitch:6.1f}")
+          f"looking_away={looking_away} yaw={yaw:6.1f} pitch={pitch:6.1f} "
+          f"turn_ratio={turn_ratio}")
 
-    cv2.imshow("preview", frame)
+    vis = frame.copy()
+    if show_mesh:
+        if res.face_landmarks:
+            M = res.facial_transformation_matrixes[0] if res.facial_transformation_matrixes else None
+            draw_face(vis, res.face_landmarks[0], M, w, h)
+        if last_pose_lm is not None:
+            draw_pose(vis, last_pose_lm, w, h)
+        for (bx, by, bw, bh, sc) in phone_boxes:
+            cv2.rectangle(vis, (bx, by), (bx + bw, by + bh), (0, 0, 255), 2)
+            cv2.putText(vis, f"phone {sc:.2f}", (bx, by - 6),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 1)
+        ok_c, bad_c = (0, 220, 0), (0, 0, 255)
+        nr = f"{neck_ratio:.2f}" if neck_ratio is not None else "--"
+        nb = f"{neck_baseline:.2f}" if neck_baseline else "--"
+        draw_hud(vis, [
+                (f"yaw {yaw:6.1f}  pitch {pitch:6.1f}", (255, 255, 255)),
+                (f"neck ratio {nr} / baseline {nb}", (255, 255, 255)),
+                (f"turn ratio {turn_ratio:.2f}" if turn_ratio is not None else
+                 "turn ratio --", (255, 255, 255)),
+                (f"focused {focused}", ok_c if focused else bad_c),
+                (f"desk_focus {desk_focus}  desk_work {desk_work}",
+                 ok_c if desk_focus else (200, 200, 200)),
+                (f"head_down {head_down}  neck_down {neck_down}",
+                 bad_c if head_down else (200, 200, 200)),
+                (f"phone {phone}  (pose {phone_by_pose}, detect {phone_detected})",
+                 bad_c if phone else (200, 200, 200)),
+        ])
+    hue = cv2.getTrackbarPos("hue", "preview")
+    if hue:
+        hsv = cv2.cvtColor(vis, cv2.COLOR_BGR2HSV)
+        hsv[..., 0] = (hsv[..., 0].astype(int) + hue) % 180
+        vis = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+    # cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+    cap.set(cv2.CAP_PROP_BRIGHTNESS, 128)
+    cap.set(cv2.CAP_PROP_CONTRAST, 128)
+    cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.75)   # 0.75 = auto, 0.25 = manual on many DirectShow cameras
+    cv2.imshow("preview", vis)
     key = cv2.waitKey(1) & 0xFF
     if key == ord("q"):
         break
     if key == ord("d"):
         desk_work = not desk_work
-
+    if key == ord("m"):
+        show_mesh = not show_mesh
 cap.release()
 cv2.destroyAllWindows()
