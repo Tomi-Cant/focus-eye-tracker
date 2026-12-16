@@ -2,6 +2,11 @@ import os
 import time
 import math
 import threading
+import socket
+import json
+import hmac
+import qrcode
+from qrcode.constants import ERROR_CORRECT_M
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
 import cv2
@@ -53,10 +58,69 @@ PHONE_CONF = 0.45            # "high confidence" cutoff
 PHONE_DETECT_EVERY = 3      # run the detector every Nth frame to save CPU
 # keep the flag on briefly so detection flicker doesn't toggle it
 PHONE_HOLD_SEC = 2.0
-TOKEN = "secret"  # change this to a random string if you want to secure the phone hook
+PORT = 3000
+PAIR_FILE = os.path.join(os.path.dirname(
+    os.path.abspath(__file__)), "pairing.json")
 PHONE_APP_HOLD_SEC = 60
 phone_app_until = 0.0
 phone_app_name = None
+
+
+def local_ip():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("10.255.255.255", 1))
+        return sock.getsockname()[0]
+    except Exception:
+        return "127.0.0.1"
+    finally:
+        sock.close()
+
+
+def load_token():
+    try:
+        with open(PAIR_FILE) as pairing_file:
+            return json.load(pairing_file)["token"]
+    except Exception:
+        token = "secret"
+        with open(PAIR_FILE, "w") as pairing_file:
+            json.dump({"token": token}, pairing_file)
+        return token
+
+
+TOKEN = load_token()
+
+
+def show_pair_qr():
+    url = f"http://{local_ip()}:{PORT}/hook?token={TOKEN}&event="
+    qr = qrcode.QRCode(
+        border=4,
+        error_correction=qrcode.ERROR_CORRECT_M,
+    )
+    qr.add_data(url)
+    qr.make(fit=True)
+    matrix = np.array(qr.get_matrix(), dtype=np.uint8)
+    img = np.asarray(np.where(matrix, 0, 255), dtype=np.uint8)
+    scale = 10
+    img = cv2.resize(
+        img,
+        (img.shape[1] * scale, img.shape[0] * scale),
+        interpolation=cv2.INTER_NEAREST,
+    )
+    cv2.imshow("Pair QR", img)
+    print("Pair URL:", url)
+
+
+def close_pair_qr():
+    global qr_open, qr_until
+    try:
+        if cv2.getWindowProperty(
+                "Pair QR", cv2.WND_PROP_VISIBLE) >= 1:
+            cv2.destroyWindow("Pair QR")
+    except cv2.error:
+        pass
+    qr_open = False
+    qr_until = 0.0
 
 
 class PhoneHook(BaseHTTPRequestHandler):
@@ -64,25 +128,28 @@ class PhoneHook(BaseHTTPRequestHandler):
         global phone_app_until, phone_app_name
         url = urlparse(self.path)
         query = parse_qs(url.query)
-        if query.get("token", [""])[0] != TOKEN:
+        token = query.get("token", [""])[0]
+        if url.path != "/hook" or not hmac.compare_digest(
+                token.encode(), TOKEN.encode()):
             self.send_response(403)
             self.end_headers()
             return
-        if url.path == "/open":
+        event = query.get("event", [""])[0]
+        if event == "open":
             phone_app_name = query.get("app", ["?"])[0]
             phone_app_until = time.time() + PHONE_APP_HOLD_SEC
-        elif url.path == "/close":
+        elif event == "close":
             phone_app_until = 0.0
         self.send_response(200)
         self.end_headers()
 
-    def log_message(self, *args):
-        pass
+    def log_message(self, fmt, *args):
+        print("hook:", self.path.split("token=")[0], flush=True)
 
 
 threading.Thread(
     target=lambda: HTTPServer(
-        ("0.0.0.0", 3000), PhoneHook).serve_forever(),
+        ("0.0.0.0", PORT), PhoneHook).serve_forever(),
     daemon=True,
 ).start()
 
@@ -218,6 +285,8 @@ last_pose_lm = None
 phone_boxes = []
 last_yaw, last_pitch = 0.0, 0.0
 turn_ratio = None
+qr_open = False
+qr_until = 0.0
 while True:
     ok, frame = cap.read()
     alpha = cv2.getTrackbarPos("contrast", "preview") / 100
@@ -234,7 +303,12 @@ while True:
     frame_i += 1
     if frame_i % POSE_EVERY == 0:
         # +1: its own timestamp stream
-        pr = pose.detect_for_video(mp_image, int(now * 1000) + 1)
+        pose_frame = cv2.resize(frame, (h, h), interpolation=cv2.INTER_AREA)
+        pose_rgb = np.ascontiguousarray(
+            cv2.cvtColor(pose_frame, cv2.COLOR_BGR2RGB))
+        pose_image = mp.Image(
+            image_format=mp.ImageFormat.SRGB, data=pose_rgb)
+        pr = pose.detect_for_video(pose_image, int(now * 1000) + 1)
         neck_ratio = None
         turn_ratio = None
         last_pose_lm = None
@@ -326,9 +400,6 @@ while True:
     phone_app_open = now < phone_app_until
     phone = phone_by_pose or phone_detected or phone_app_open
 
-    print(f"focused={focused} desk_focus={desk_focus} phone={phone} "
-          f"looking_away={looking_away} yaw={yaw:6.1f} pitch={pitch:6.1f} "
-          f"turn_ratio={turn_ratio}")
 
     vis = frame.copy()
     if show_mesh:
@@ -368,11 +439,29 @@ while True:
     cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.75)   # 0.75 = auto, 0.25 = manual on many DirectShow cameras
     cv2.imshow("preview", vis)
     key = cv2.waitKey(1) & 0xFF
-    if key == ord("q"):
+    if qr_open:
+        try:
+            qr_visible = cv2.getWindowProperty(
+                "Pair QR", cv2.WND_PROP_VISIBLE) >= 1
+        except cv2.error:
+            qr_visible = False
+        if not qr_visible:
+            qr_open = False
+            qr_until = 0.0
+    if qr_open and time.time() >= qr_until:
+        close_pair_qr()
+    if key == ord("q") or key== ord("Q"):
         break
-    if key == ord("d"):
+    if key == ord("d") or key == ord("D"):
         desk_work = not desk_work
-    if key == ord("m"):
+    if key == ord("m") or key== ord("M"):
         show_mesh = not show_mesh
+    if key == ord("p") or key==ord ("P"):
+        if qr_open:
+            close_pair_qr()
+        else:
+            show_pair_qr()
+            qr_until = time.time() + 15
+            qr_open = True
 cap.release()
 cv2.destroyAllWindows()
