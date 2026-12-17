@@ -2,7 +2,7 @@
 
 A webcam-based focus tracker that is on its way to becoming a **Pomodoro-style work companion**: it watches for the moments you look away or get distracted, so you can stay on track during a work session.
 
-> **Status: work in progress.** The detection prototype (`eye_tracker_test.py`) works today. The Pomodoro timer and the companion app are planned but not built yet.
+> **Status: work in progress.** The detection prototype (`eye_tracker_test.py`) works today. The Pomodoro timer is planned but not built yet.
 
 ## What it does today
 
@@ -49,6 +49,8 @@ The preview window also has brightness, contrast and hue sliders for difficult l
    python eye_tracker_test.py
    ```
 
+   Allow the script to access your webcam and keep the tracker and preview window running. Use `q` to quit, `d` to toggle desk-work mode, `m` to show or hide the overlays, and `p` to show or hide the pairing QR code.
+
 Your webcam is used for detection. Frames are processed locally on your machine and are not saved or uploaded.
 
 ## Phone activity hook
@@ -59,11 +61,17 @@ The tracker runs a small HTTP server on port `3000` so a phone can tell it when 
 http://<your-computer-ip>:3000/hook?token=<token>&event=
 ```
 
+To connect the phone to the hook:
+
+1. Start the tracker and make sure the phone and computer are on the same local network.
+2. Install and run the iPhone **Scan Pairing (Standalone)** shortcut.
+3. Press `p` in the tracker to display the QR code, then use the running scan shortcut to scan the QR code and pair the devices.
+
 The phone (for example through a shortcut or automation) calls the same URL with:
 
 iPhone Shortcuts:
 
-- Scan (Standalone)
+- Scan Pairing (Standalone)
 
    <https://www.icloud.com/shortcuts/270ec44093774de2a30b282b4adfb627>
 - Open (Add to App -> is Opened, Under Automations)
