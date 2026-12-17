@@ -77,6 +77,10 @@ def local_ip():
         sock.close()
 
 
+# NOTE: the "secret" token below is a TESTING PLACEHOLDER only.
+# It will be replaced by a token read from a local environment variable (or a
+# passcode entered in the companion app) once that app exists. Do not rely on
+# it for real security, and keep port 3000 on a trusted network until then.
 def load_token():
     try:
         with open(PAIR_FILE) as pairing_file:
