@@ -64,13 +64,16 @@ The phone (for example through a shortcut or automation) calls the same URL with
 iPhone Shortcuts:
 
 - Scan (Standalone)
-https://www.icloud.com/shortcuts/270ec44093774de2a30b282b4adfb627
-- Open (Add to App -> is Opened, Under Automations)
-https://www.icloud.com/shortcuts/c084c89e53164353b72df2ffe20dfe68
-- Close (Add to App -> is Closed, Under Automations)
-<https://www.icloud.com/shortcuts/d211587f604745058b62410b25b81994>
 
-Andriod Equivalents: 
+   <https://www.icloud.com/shortcuts/270ec44093774de2a30b282b4adfb627>
+- Open (Add to App -> is Opened, Under Automations)
+
+   <https://www.icloud.com/shortcuts/c084c89e53164353b72df2ffe20dfe68>
+- Close (Add to App -> is Closed, Under Automations)
+
+   <https://www.icloud.com/shortcuts/d211587f604745058b62410b25b81994>
+
+Andriod Equivalents:
 
 - Coming soon
 
