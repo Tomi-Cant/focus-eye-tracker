@@ -182,3 +182,27 @@ cython_debug/
 #  refer to https://docs.cursor.com/context/ignore-files
 .cursorignore
 .cursorindexingignore
+# Gradle
+.gradle/
+build/
+
+# Java
+*.class
+*.log
+hs_err_pid*
+
+# IDEs
+.vscode/
+.idea/
+*.iml
+bin/
+
+# Python (eye tracker)
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# OS
+Thumbs.db
+.DS_Store
