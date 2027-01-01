@@ -6,6 +6,9 @@ import com.google.zxing.WriterException;
 import com.google.zxing.common.BitMatrix;
 import com.google.zxing.qrcode.QRCodeWriter;
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel;
+import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
@@ -16,6 +19,7 @@ import java.nio.file.Path;
 import java.util.Map;
 import javafx.animation.KeyFrame;
 import javafx.animation.Timeline;
+import javafx.application.Platform;
 import javafx.event.ActionEvent;
 import javafx.fxml.FXML;
 import javafx.geometry.Insets;
@@ -42,8 +46,10 @@ public class App {
     private static final int HOOK_PORT = 3000;
     private static final int QR_DISPLAY_SECONDS = 20;
     private static final int QR_IMAGE_SIZE = 200;
+    private static final int MAX_FRAME_BYTES = 5 * 1024 * 1024;
     private static final String DEFAULT_TOKEN = "secret";
     private static final Path PAIR_FILE = Path.of("src", "backend", "pairing.json");
+    private static final Path PREVIEW_SCRIPT = Path.of("src", "backend", "camera_preview.py");
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     @FXML
@@ -70,7 +76,9 @@ public class App {
     private Timeline qrTimer;
     private boolean qrVisible = false;
     private boolean cameraVisible = true;
-    private boolean running = false;
+    private volatile boolean running = false;
+    private volatile Process previewProcess;
+    private Thread previewThread;
 
     @FXML
     void ToggleHideCamera(ActionEvent event) {
@@ -151,14 +159,99 @@ public class App {
 
     @FXML
     void startCamera(ActionEvent event) {
-        running = !running;
-        if (running) {
-            System.out.println("Start clicked");
-            startBtn.setText("Running...");
+        if (!running) {
+            if (startCameraPreview()) {
+                startBtn.setText("Stop Session");
+            }
         } else {
-            System.out.println("Stop clicked");
-            startBtn.setText("Start Session");
+            stopCameraPreview();
         }
+    }
+
+    public void shutdown() {
+        stopCameraPreview();
+        if (qrTimer != null) {
+            qrTimer.stop();
+        }
+    }
+
+    private boolean startCameraPreview() {
+        try {
+            previewProcess = launchPreviewProcess();
+        } catch (IOException e) {
+            System.err.println("Failed to launch camera preview script: " + e.getMessage());
+            startBtn.setText("Start Session");
+            return false;
+        }
+
+        running = true;
+        Process process = previewProcess;
+        previewThread = new Thread(() -> {
+            try (DataInputStream in = new DataInputStream(process.getInputStream())) {
+                while (running && process.isAlive()) {
+                    int length = in.readInt();
+                    if (length <= 0 || length > MAX_FRAME_BYTES) {
+                        continue;
+                    }
+                    byte[] frameBytes = new byte[length];
+                    in.readFully(frameBytes);
+                    Image frame = new Image(new ByteArrayInputStream(frameBytes));
+                    Platform.runLater(() -> {
+                        if (running) {
+                            cameraPreiview.setImage(frame);
+                        }
+                    });
+                }
+            } catch (EOFException ignored) {
+                // Process closed stdout normally when stopping
+            } catch (IOException e) {
+                if (running) {
+                    System.err.println("Camera preview stream error: " + e.getMessage());
+                }
+            } finally {
+                Platform.runLater(() -> {
+                    if (previewProcess == process) {
+                        stopCameraPreview();
+                    }
+                });
+            }
+        }, "camera-preview-reader");
+        previewThread.setDaemon(true);
+        previewThread.start();
+        return true;
+    }
+
+    private void stopCameraPreview() {
+        running = false;
+        Process process = previewProcess;
+        previewProcess = null;
+        if (process != null) {
+            process.destroy();
+            if (process.isAlive()) {
+                process.destroyForcibly();
+            }
+        }
+        if (previewThread != null) {
+            previewThread.interrupt();
+            previewThread = null;
+        }
+        cameraPreiview.setImage(null);
+        startBtn.setText("Start Session");
+    }
+
+    private Process launchPreviewProcess() throws IOException {
+        String scriptPath = PREVIEW_SCRIPT.toAbsolutePath().toString();
+        IOException lastError = null;
+        for (String pythonCmd : new String[]{"python", "python3"}) {
+            try {
+                return new ProcessBuilder(pythonCmd, scriptPath, "--stream")
+                        .redirectError(ProcessBuilder.Redirect.INHERIT)
+                        .start();
+            } catch (IOException e) {
+                lastError = e;
+            }
+        }
+        throw lastError != null ? lastError : new IOException("No Python interpreter found");
     }
 
     private void displayQrCode(String token) {
