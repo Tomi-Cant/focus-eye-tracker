@@ -154,6 +154,8 @@ dmypy.json
 # Pyre type checker
 .pyre/
 
+# Phone pairing secrets
+pairing.json
 
 # pytype static type analyzer
 .pytype/

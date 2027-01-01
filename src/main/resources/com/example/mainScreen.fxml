@@ -14,6 +14,6 @@
       <Button fx:id="showQrBtn" layoutX="465.0" layoutY="340.0" mnemonicParsing="false" onAction="#showQRCode" prefHeight="27.0" prefWidth="120.0" text="Show QR Code" />
       <ImageView fx:id="qrPreview" fitHeight="200.0" fitWidth="200.0" layoutX="570.0" layoutY="86.0" managed="false" pickOnBounds="true" preserveRatio="true" visible="false" />
       <Label fx:id="qrCountdownLabel" alignment="CENTER" layoutX="570.0" layoutY="294.0" managed="false" prefWidth="200.0" text="" visible="false" />
-      <Button fx:id="hideCameraBtn" layoutX="328.0" layoutY="396.0" mnemonicParsing="false" onAction="#ToggleHideCamera" prefHeight="27.0" prefWidth="137.0" text="Hide/Show Preview" />
+      <Button fx:id="hideCameraBtn" layoutX="328.0" layoutY="396.0" mnemonicParsing="false" onAction="#ToggleHideCamera" prefHeight="27.0" prefWidth="137.0" text="Show Preview" />
    </children>
 </AnchorPane>
