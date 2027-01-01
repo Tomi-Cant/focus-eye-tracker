@@ -7,9 +7,11 @@ import com.google.zxing.common.BitMatrix;
 import com.google.zxing.qrcode.QRCodeWriter;
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel;
 import java.io.ByteArrayInputStream;
+import java.io.BufferedReader;
 import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.URLEncoder;
@@ -51,6 +53,7 @@ public class App {
     private static final String DEFAULT_TOKEN = "secret";
     private static final Path PAIR_FILE = Path.of("src", "backend", "pairing.json");
     private static final Path PREVIEW_SCRIPT = Path.of("src", "backend", "camera_preview.py");
+    private static final Path TEST_SCRIPT = Path.of("src", "backend", "eye_tracker_test.py");
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     @FXML
@@ -77,27 +80,39 @@ public class App {
     @FXML
     private Button startBtn;
 
+    @FXML
+    private Label statusLabel;
+
     private Timeline qrTimer;
     private boolean qrVisible = false;
-    private boolean cameraVisible = true;
+    private boolean cameraVisible = false;
     private volatile boolean running = false;
     private volatile Process previewProcess;
+    private volatile Process sessionProcess;
     private Thread previewThread;
 
     @FXML
     public void initialize() {
-        hideCameraBtn.setText("Hide Preview");
-        if (startCameraPreview()) {
-            startBtn.setText("Stop Session");
-        }
+        cameraPreviewContainer.setVisible(false);
+        cameraPreviewContainer.setManaged(false);
+        cameraPreiview.setVisible(false);
+        cameraPreiview.setManaged(false);
+        hideCameraBtn.setText("Show Preview");
+        startBtn.setText("Start Session");
+        statusLabel.setText("");
     }
 
     @FXML
-    void ToggleHideCamera(ActionEvent event) {
-        cameraVisible = !cameraVisible;
-        cameraPreviewContainer.setVisible(cameraVisible);
-        cameraPreviewContainer.setManaged(cameraVisible);
-        hideCameraBtn.setText(cameraVisible ? "Hide Preview" : "Show Preview");
+    void toggleCamera(ActionEvent event) {
+        if (cameraVisible) {
+            stopCameraPreview();
+            setPreviewVisible(false);
+            return;
+        }
+
+        if (startCameraPreview()) {
+            setPreviewVisible(true);
+        }
     }
 
     @FXML
@@ -170,17 +185,49 @@ public class App {
     }
 
     @FXML
-    void startCamera(ActionEvent event) {
-        if (!running) {
-            if (startCameraPreview()) {
-                startBtn.setText("Stop Session");
-            }
-        } else {
-            stopCameraPreview();
+    void startSession(ActionEvent event) {
+        if (sessionProcess != null) {
+            stopSession();
+            return;
+        }
+
+        try {
+            Process process = launchScriptProcess(TEST_SCRIPT);
+            sessionProcess = process;
+            startBtn.setText("Stop Session");
+            StringBuilder sessionError = new StringBuilder();
+            Thread errorReader = startErrorReader(process, sessionError);
+            Thread monitor = new Thread(() -> {
+                int exitCode = -1;
+                try {
+                    exitCode = process.waitFor();
+                    errorReader.join();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                final int finalExitCode = exitCode;
+                Platform.runLater(() -> {
+                    if (sessionProcess == process) {
+                        sessionProcess = null;
+                        startBtn.setText("Start Session");
+                        if (finalExitCode != 0) {
+                            showStatus("Session error (exit " + finalExitCode + "): "
+                                    + summarizeError(sessionError));
+                        }
+                    }
+                });
+            }, "session-process-monitor");
+            monitor.setDaemon(true);
+            monitor.start();
+        } catch (IOException e) {
+            System.err.println("Failed to launch test session: " + e.getMessage());
+            showStatus("Session error: " + e.getMessage());
+            startBtn.setText("Start Session");
         }
     }
 
     public void shutdown() {
+        stopSession();
         stopCameraPreview();
         if (qrTimer != null) {
             qrTimer.stop();
@@ -192,12 +239,14 @@ public class App {
             previewProcess = launchPreviewProcess();
         } catch (IOException e) {
             System.err.println("Failed to launch camera preview script: " + e.getMessage());
-            startBtn.setText("Start Session");
+            showStatus("Preview error: " + e.getMessage());
             return false;
         }
 
         running = true;
         Process process = previewProcess;
+        StringBuilder previewError = new StringBuilder();
+        Thread errorReader = startErrorReader(process, previewError);
         previewThread = new Thread(() -> {
             try (DataInputStream in = new DataInputStream(process.getInputStream())) {
                 while (running && process.isAlive()) {
@@ -221,9 +270,23 @@ public class App {
                     System.err.println("Camera preview stream error: " + e.getMessage());
                 }
             } finally {
+                boolean wasRunning = running;
+                int exitCode = -1;
+                try {
+                    exitCode = process.waitFor();
+                    errorReader.join();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                final int finalExitCode = exitCode;
+                final boolean finalWasRunning = wasRunning;
                 Platform.runLater(() -> {
                     if (previewProcess == process) {
                         stopCameraPreview();
+                        if (finalWasRunning && finalExitCode != 0) {
+                            showStatus("Preview error (exit " + finalExitCode + "): "
+                                    + summarizeError(previewError));
+                        }
                     }
                 });
             }
@@ -248,22 +311,109 @@ public class App {
             previewThread = null;
         }
         cameraPreiview.setImage(null);
-        startBtn.setText("Start Session");
+        setPreviewVisible(false);
     }
 
     private Process launchPreviewProcess() throws IOException {
-        String scriptPath = PREVIEW_SCRIPT.toAbsolutePath().toString();
+        return launchScriptProcess(PREVIEW_SCRIPT, "--stream", false);
+    }
+
+    private Process launchScriptProcess(Path script) throws IOException {
+        return launchScriptProcess(script, null, true);
+    }
+
+    private Process launchScriptProcess(Path script, String argument) throws IOException {
+        return launchScriptProcess(script, argument, true);
+    }
+
+    private Process launchScriptProcess(Path script, String argument, boolean inheritOutput) throws IOException {
+        String scriptPath = resolveScript(script).toString();
         IOException lastError = null;
-        for (String pythonCmd : new String[]{"python", "python3"}) {
+        for (String pythonCmd : new String[]{"python", "python3", "py"}) {
             try {
-                return new ProcessBuilder(pythonCmd, scriptPath, "--stream")
-                        .redirectError(ProcessBuilder.Redirect.INHERIT)
+                ProcessBuilder builder = new ProcessBuilder();
+                builder.command().add(pythonCmd);
+                if ("py".equals(pythonCmd)) {
+                    builder.command().add("-3");
+                }
+                builder.command().add(scriptPath);
+                if (argument != null) {
+                    builder.command().add(argument);
+                }
+                return builder
+                        .redirectError(ProcessBuilder.Redirect.PIPE)
+                        .redirectOutput(inheritOutput
+                                ? ProcessBuilder.Redirect.INHERIT
+                                : ProcessBuilder.Redirect.PIPE)
                         .start();
             } catch (IOException e) {
                 lastError = e;
             }
         }
         throw lastError != null ? lastError : new IOException("No Python interpreter found");
+    }
+
+    private Thread startErrorReader(Process process, StringBuilder target) {
+        Thread reader = new Thread(() -> {
+            try (BufferedReader in = new BufferedReader(
+                    new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = in.readLine()) != null) {
+                    target.append(line).append('\n');
+                }
+            } catch (IOException e) {
+                target.append(e.getMessage()).append('\n');
+            }
+        }, "python-error-reader");
+        reader.setDaemon(true);
+        reader.start();
+        return reader;
+    }
+
+    private Path resolveScript(Path script) throws IOException {
+        Path currentDir = Path.of("").toAbsolutePath();
+        for (Path dir = currentDir; dir != null; dir = dir.getParent()) {
+            Path candidate = dir.resolve(script);
+            if (Files.isRegularFile(candidate)) {
+                return candidate.toAbsolutePath();
+            }
+        }
+        throw new IOException("Could not locate script " + script + " from " + currentDir);
+    }
+
+    private void stopSession() {
+        Process process = sessionProcess;
+        sessionProcess = null;
+        if (process != null) {
+            process.destroy();
+            if (process.isAlive()) {
+                process.destroyForcibly();
+            }
+        }
+        startBtn.setText("Start Session");
+    }
+
+    private void setPreviewVisible(boolean visible) {
+        cameraVisible = visible;
+        cameraPreviewContainer.setVisible(visible);
+        cameraPreviewContainer.setManaged(visible);
+        cameraPreiview.setVisible(visible);
+        cameraPreiview.setManaged(visible);
+        hideCameraBtn.setText(visible ? "Hide Preview" : "Show Preview");
+    }
+
+    private void showStatus(String message) {
+        statusLabel.setText(message);
+        statusLabel.setVisible(true);
+        statusLabel.setManaged(true);
+    }
+
+    private String summarizeError(StringBuilder error) {
+        String text = error.toString().trim();
+        if (text.isEmpty()) {
+            return "Python process exited without an error message.";
+        }
+        return text.length() > 500 ? text.substring(0, 500) + "..." : text;
     }
 
     private void displayQrCode(String token) {

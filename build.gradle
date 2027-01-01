@@ -24,3 +24,8 @@ javafx {
 application {
     mainClass = 'com.example.Main'
 }
+
+tasks.register('copyJavaFx', Copy) {
+    from(configurations.runtimeClasspath.filter { it.name.startsWith('javafx-') })
+    into(layout.buildDirectory.dir('javafx'))
+}

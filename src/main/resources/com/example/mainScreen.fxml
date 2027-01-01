@@ -9,16 +9,17 @@
 
 <AnchorPane fx:controller="com.example.App" maxHeight="-Infinity" maxWidth="-Infinity" minHeight="-Infinity" minWidth="-Infinity" prefHeight="548.0" prefWidth="827.0" xmlns="http://javafx.com/javafx/19" xmlns:fx="http://javafx.com/fxml/1">
    <children>
-      <Button fx:id="startBtn" layoutX="342.0" layoutY="287.0" mnemonicParsing="false" onAction="#startCamera" prefHeight="27.0" prefWidth="108.0" text="Start Session" />
+      <Button fx:id="startBtn" layoutX="342.0" layoutY="287.0" mnemonicParsing="false" onAction="#startSession" prefHeight="27.0" prefWidth="108.0" text="Start Session" />
       <StackPane fx:id="cameraPreviewContainer" layoutX="317.0" layoutY="86.0" prefHeight="162.0" prefWidth="193.0" style="-fx-border-color: #333333; -fx-border-width: 2; -fx-border-radius: 4; -fx-background-color: #1e1e1e; -fx-background-radius: 4;">
          <children>
-            <ImageView fx:id="cameraPreiview" fitHeight="158.0" fitWidth="189.0" pickOnBounds="true" preserveRatio="true" />
+            <ImageView fx:id="cameraPreiview" fitHeight="158.0" fitWidth="189.0" managed="false" pickOnBounds="true" preserveRatio="true" visible="false" />
          </children>
       </StackPane>
       <Button fx:id="iPhoneBtn" layoutX="342.0" layoutY="340.0" mnemonicParsing="false" onAction="#openQRSettings" prefHeight="27.0" prefWidth="108.0" text="Connect iPhone" />
       <Button fx:id="showQrBtn" layoutX="465.0" layoutY="340.0" mnemonicParsing="false" onAction="#showQRCode" prefHeight="27.0" prefWidth="120.0" text="Show QR Code" />
       <ImageView fx:id="qrPreview" fitHeight="200.0" fitWidth="200.0" layoutX="570.0" layoutY="86.0" managed="false" pickOnBounds="true" preserveRatio="true" visible="false" />
       <Label fx:id="qrCountdownLabel" alignment="CENTER" layoutX="570.0" layoutY="294.0" managed="false" prefWidth="200.0" text="" visible="false" />
-      <Button fx:id="hideCameraBtn" layoutX="328.0" layoutY="396.0" mnemonicParsing="false" onAction="#ToggleHideCamera" prefHeight="27.0" prefWidth="137.0" text="Show Preview" />
+      <Button fx:id="hideCameraBtn" layoutX="328.0" layoutY="396.0" mnemonicParsing="false" onAction="#toggleCamera" prefHeight="27.0" prefWidth="137.0" text="Show Preview" />
+      <Label fx:id="statusLabel" alignment="CENTER" layoutX="120.0" layoutY="445.0" managed="true" prefWidth="587.0" text="" visible="true" wrapText="true" style="-fx-text-fill: #c62828;" />
    </children>
 </AnchorPane>

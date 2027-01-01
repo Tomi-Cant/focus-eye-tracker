@@ -37,12 +37,28 @@ def parse_args():
 
 
 def open_camera(index, width, height):
-    cap = cv2.VideoCapture(index)
-    if not cap.isOpened():
-        return None
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-    return cap
+    candidates = [index] + [i for i in range(3) if i != index]
+    backends = [
+        getattr(cv2, "CAP_DSHOW", cv2.CAP_ANY),
+        getattr(cv2, "CAP_MSMF", cv2.CAP_ANY),
+        cv2.CAP_ANY,
+    ]
+
+    for camera_index in candidates:
+        for backend in dict.fromkeys(backends):
+            cap = cv2.VideoCapture(camera_index, backend)
+            if not cap.isOpened():
+                cap.release()
+                continue
+
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+            ok, _ = cap.read()
+            if ok:
+                return cap
+            cap.release()
+
+    return None
 
 
 def main():
