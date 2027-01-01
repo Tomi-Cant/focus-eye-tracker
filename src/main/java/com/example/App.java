@@ -33,6 +33,7 @@ import javafx.scene.image.ImageView;
 import javafx.scene.image.PixelWriter;
 import javafx.scene.image.WritableImage;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.scene.paint.Color;
 import javafx.stage.Modality;
@@ -51,6 +52,9 @@ public class App {
     private static final Path PAIR_FILE = Path.of("src", "backend", "pairing.json");
     private static final Path PREVIEW_SCRIPT = Path.of("src", "backend", "camera_preview.py");
     private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    @FXML
+    private StackPane cameraPreviewContainer;
 
     @FXML
     private ImageView cameraPreiview;
@@ -81,10 +85,18 @@ public class App {
     private Thread previewThread;
 
     @FXML
+    public void initialize() {
+        hideCameraBtn.setText("Hide Preview");
+        if (startCameraPreview()) {
+            startBtn.setText("Stop Session");
+        }
+    }
+
+    @FXML
     void ToggleHideCamera(ActionEvent event) {
         cameraVisible = !cameraVisible;
-        cameraPreiview.setVisible(cameraVisible);
-        cameraPreiview.setManaged(cameraVisible);
+        cameraPreviewContainer.setVisible(cameraVisible);
+        cameraPreviewContainer.setManaged(cameraVisible);
         hideCameraBtn.setText(cameraVisible ? "Hide Preview" : "Show Preview");
     }
 
