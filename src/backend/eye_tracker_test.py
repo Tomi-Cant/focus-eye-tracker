@@ -28,8 +28,8 @@ options = vision.FaceLandmarkerOptions(
     min_face_presence_confidence=0.3,
     min_tracking_confidence=0.3,
 )
-DETECTOR_PATH = os.path.join(os.path.dirname(
-    os.path.abspath(__file__)), "efficientdet_lite0.tflite")
+DETECTOR_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__)))), "efficientdet_lite0.tflite")
 
 det_options = vision.ObjectDetectorOptions(
     base_options=mp_python.BaseOptions(model_asset_path=DETECTOR_PATH),

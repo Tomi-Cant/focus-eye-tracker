@@ -11,6 +11,8 @@ dependencies {
 
     // Jackson 3.x (Java 17+)
     implementation 'tools.jackson.core:jackson-databind:3.3.1'
+    // ZXing core for QR code generation (no AWT/Swing dependency)
+    implementation 'com.google.zxing:core:3.5.3'
     testImplementation 'junit:junit:4.12'
 }
 
@@ -21,4 +23,9 @@ javafx {
 
 application {
     mainClass = 'com.example.Main'
+}
+
+tasks.register('copyJavaFx', Copy) {
+    from(configurations.runtimeClasspath.filter { it.name.startsWith('javafx-') })
+    into(layout.buildDirectory.dir('javafx'))
 }
