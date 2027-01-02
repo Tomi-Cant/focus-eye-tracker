@@ -29,6 +29,8 @@ import javafx.geometry.Pos;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
+import javafx.scene.control.ProgressBar;
+import javafx.scene.control.Slider;
 import javafx.scene.control.TextField;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
@@ -83,7 +85,42 @@ public class App {
     @FXML
     private Label statusLabel;
 
+    @FXML
+    private Label pomodoroPhaseLabel;
+
+    @FXML
+    private Label pomodoroTimeLabel;
+
+    @FXML
+    private ProgressBar pomodoroProgressBar;
+
+    @FXML
+    private Button pomodoroStartPauseBtn;
+
+    @FXML
+    private Button pomodoroResetBtn;
+
+    @FXML
+    private Button pomodoroSkipBtn;
+
+    @FXML
+    private Label workDurationLabel;
+
+    @FXML
+    private Slider workDurationSlider;
+
+    @FXML
+    private Label restDurationLabel;
+
+    @FXML
+    private Slider restDurationSlider;
+
+    @FXML
+    private Label pomodoroSessionsLabel;
+
     private Timeline qrTimer;
+    private Timeline pomodoroTimeline;
+    private PomodoroTimer pomodoroTimer;
     private boolean qrVisible = false;
     private boolean cameraVisible = false;
     private volatile boolean running = false;
@@ -100,6 +137,8 @@ public class App {
         hideCameraBtn.setText("Show Preview");
         startBtn.setText("Start Session");
         statusLabel.setText("");
+
+        initializePomodoroTimer();
     }
 
     @FXML
@@ -226,12 +265,114 @@ public class App {
         }
     }
 
+    @FXML
+    void togglePomodoro(ActionEvent event) {
+        pomodoroTimer.toggleStartPause();
+        if (pomodoroTimer.getState() == PomodoroTimer.State.RUNNING) {
+            pomodoroTimeline.play();
+        } else {
+            pomodoroTimeline.pause();
+        }
+        updatePomodoroUI();
+    }
+
+    @FXML
+    void resetPomodoro(ActionEvent event) {
+        pomodoroTimeline.stop();
+        pomodoroTimer.reset();
+        updatePomodoroUI();
+    }
+
+    @FXML
+    void skipPomodoroPhase(ActionEvent event) {
+        pomodoroTimeline.stop();
+        pomodoroTimer.skipPhase();
+        updatePomodoroUI();
+    }
+
     public void shutdown() {
         stopSession();
         stopCameraPreview();
         if (qrTimer != null) {
             qrTimer.stop();
         }
+        if (pomodoroTimeline != null) {
+            pomodoroTimeline.stop();
+        }
+    }
+
+    private void initializePomodoroTimer() {
+        pomodoroTimer = new PomodoroTimer();
+
+        workDurationSlider.setMin(PomodoroTimer.MIN_WORK_MINUTES);
+        workDurationSlider.setMax(PomodoroTimer.MAX_WORK_MINUTES);
+        workDurationSlider.setValue(PomodoroTimer.DEFAULT_WORK_MINUTES);
+
+        restDurationSlider.setMin(PomodoroTimer.MIN_REST_MINUTES);
+        restDurationSlider.setMax(PomodoroTimer.MAX_REST_MINUTES);
+        restDurationSlider.setValue(PomodoroTimer.DEFAULT_REST_MINUTES);
+
+        workDurationSlider.valueProperty().addListener((obs, oldVal, newVal) -> {
+            int minutes = (int) Math.round(newVal.doubleValue());
+            pomodoroTimer.setWorkMinutes(minutes);
+            updatePomodoroUI();
+        });
+
+        restDurationSlider.valueProperty().addListener((obs, oldVal, newVal) -> {
+            int minutes = (int) Math.round(newVal.doubleValue());
+            pomodoroTimer.setRestMinutes(minutes);
+            updatePomodoroUI();
+        });
+
+        pomodoroTimeline = new Timeline(new KeyFrame(Duration.seconds(1), e -> onPomodoroTick()));
+        pomodoroTimeline.setCycleCount(Timeline.INDEFINITE);
+
+        updatePomodoroUI();
+    }
+
+    private void onPomodoroTick() {
+        boolean transitioned = pomodoroTimer.tick();
+        updatePomodoroUI();
+        if (transitioned) {
+            if (pomodoroTimer.getPhase() == PomodoroTimer.Phase.REST) {
+                showInfoStatus("Work session complete! Time for a " + pomodoroTimer.getRestMinutes() + " min rest.");
+            } else {
+                showInfoStatus("Rest complete! Back to a " + pomodoroTimer.getWorkMinutes() + " min work session.");
+            }
+        }
+    }
+
+    private void updatePomodoroUI() {
+        boolean isWork = pomodoroTimer.getPhase() == PomodoroTimer.Phase.WORK;
+        pomodoroPhaseLabel.setText(isWork ? "WORK" : "REST");
+        if (isWork) {
+            pomodoroPhaseLabel.setStyle("-fx-font-weight: bold; -fx-text-fill: #cf222e; -fx-background-color: #ffebe9; -fx-padding: 3 10 3 10; -fx-background-radius: 12;");
+        } else {
+            pomodoroPhaseLabel.setStyle("-fx-font-weight: bold; -fx-text-fill: #1a7f37; -fx-background-color: #dafbe1; -fx-padding: 3 10 3 10; -fx-background-radius: 12;");
+        }
+
+        pomodoroTimeLabel.setText(pomodoroTimer.formatRemainingTime());
+        pomodoroProgressBar.setProgress(pomodoroTimer.getProgress());
+
+        PomodoroTimer.State state = pomodoroTimer.getState();
+        if (state == PomodoroTimer.State.RUNNING) {
+            pomodoroStartPauseBtn.setText("Pause");
+        } else if (state == PomodoroTimer.State.PAUSED) {
+            pomodoroStartPauseBtn.setText("Resume");
+        } else {
+            pomodoroStartPauseBtn.setText("Start");
+        }
+
+        workDurationLabel.setText("Work: " + pomodoroTimer.getWorkMinutes() + " min");
+        restDurationLabel.setText("Rest: " + pomodoroTimer.getRestMinutes() + " min");
+        pomodoroSessionsLabel.setText("Completed sessions: " + pomodoroTimer.getCompletedWorkSessions());
+    }
+
+    private void showInfoStatus(String message) {
+        statusLabel.setStyle("-fx-text-fill: #0969da;");
+        statusLabel.setText(message);
+        statusLabel.setVisible(true);
+        statusLabel.setManaged(true);
     }
 
     private boolean startCameraPreview() {
@@ -403,6 +544,7 @@ public class App {
     }
 
     private void showStatus(String message) {
+        statusLabel.setStyle("-fx-text-fill: #c62828;");
         statusLabel.setText(message);
         statusLabel.setVisible(true);
         statusLabel.setManaged(true);
